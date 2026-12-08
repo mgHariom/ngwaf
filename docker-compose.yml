@@ -19,7 +19,7 @@ services:
       BACKEND_URL: "http://dvwa:80"
       REDIS_URL: "redis://redis:6379/0"
       ELASTICSEARCH_URL: "http://elasticsearch:9200"
-      ALLOWED_ORIGINS: "http://localhost:8080"
+      ALLOWED_ORIGINS: "http://localhost:8080,http://127.0.0.1:8080"
       RATE_LIMIT_RPS: "50"
       RATE_LIMIT_WINDOW_SEC: "60"
       STRIKE_THRESHOLD: "5"

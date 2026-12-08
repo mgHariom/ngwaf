@@ -34,7 +34,10 @@ class Settings:
     TRUSTED_PROXIES: tuple[Union[IPv4Network, IPv6Network], ...] = ()
 
     # CSRF / CORS
-    ALLOWED_ORIGINS: tuple[str, ...] = ("http://localhost:8080",)
+    ALLOWED_ORIGINS: tuple[str, ...] = (
+        "http://localhost:8080",
+        "http://127.0.0.1:8080",
+    )
 
     # Sanity limits
     MAX_BODY_BYTES: int = 1_048_576  # 1 MB

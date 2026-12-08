@@ -165,6 +165,23 @@ class RateLimiter:
         except Exception:
             return False
 
+    async def get_active_bans(self, limit: int = 50) -> list[dict[str, Any]]:
+        """Return list of currently banned IPs and their remaining TTL."""
+        if not self._redis:
+            return []
+        try:
+            bans = []
+            async for key in self._redis.scan_iter("ban:*", count=100):
+                ip = key.split(":", 1)[1] if ":" in key else key
+                ttl = await self._redis.ttl(key)
+                bans.append({"ip": ip, "ttl_sec": ttl})
+                if len(bans) >= limit:
+                    break
+            return bans
+        except Exception:
+            logger.warning("Error fetching active bans from Redis", exc_info=True)
+            return []
+
     # ------------------------------------------------------------------
     # Internals
     # ------------------------------------------------------------------

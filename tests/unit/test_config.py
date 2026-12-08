@@ -25,7 +25,7 @@ def test_default_settings(monkeypatch):
     assert s.STRIKE_THRESHOLD == 5
     assert s.BAN_TTL_SEC == 600
     assert s.TRUSTED_PROXIES == ()
-    assert s.ALLOWED_ORIGINS == ("http://localhost:8080",)
+    assert s.ALLOWED_ORIGINS == ("http://localhost:8080", "http://127.0.0.1:8080")
     assert s.MAX_BODY_BYTES == 1_048_576
 
 

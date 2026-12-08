@@ -17,10 +17,11 @@ from typing import Optional
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.responses import Response
 
 from config import Settings, init_settings
+from dashboard import DASHBOARD_HTML, get_dashboard_stats
 from detection.normalizer import (
     ExcessiveEncodingError,
     InspectionUnit,
@@ -133,6 +134,30 @@ async def health() -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Security Dashboard endpoints (not proxied)
+# ---------------------------------------------------------------------------
+
+@app.get("/__waf/dashboard", response_class=HTMLResponse)
+async def dashboard_page() -> HTMLResponse:
+    """Serve the interactive WAF security dashboard."""
+    return HTMLResponse(content=DASHBOARD_HTML)
+
+
+@app.get("/__waf/api/stats")
+async def dashboard_stats_api(
+    category: Optional[str] = None,
+    limit: int = 50,
+) -> dict:
+    """Return aggregated metrics and recent attacks for the dashboard."""
+    return await get_dashboard_stats(
+        audit_logger=audit_logger,
+        rate_limiter=rate_limiter,
+        category_filter=category,
+        limit=limit,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Client IP resolution (Stage 1)
 # ---------------------------------------------------------------------------
 
@@ -236,7 +261,7 @@ def check_csrf_cors(request: Request, request_id: str) -> Optional[Response]:
     # CORS preflight
     if method == "OPTIONS" and "access-control-request-method" in request.headers:
         origin = request.headers.get("origin", "")
-        if _origin_allowed(origin):
+        if _origin_allowed(origin, request):
             return Response(
                 status_code=204,
                 headers={
@@ -255,7 +280,7 @@ def check_csrf_cors(request: Request, request_id: str) -> Optional[Response]:
     if method in _STATE_CHANGING_METHODS:
         origin = request.headers.get("origin", "")
         if origin:
-            if not _origin_allowed(origin):
+            if not _origin_allowed(origin, request):
                 return JSONResponse(
                     {"error": "origin not allowed", "id": request_id},
                     status_code=403,
@@ -270,7 +295,7 @@ def check_csrf_cors(request: Request, request_id: str) -> Optional[Response]:
                 ref_origin = f"{parsed.scheme}://{parsed.netloc}"
             except Exception:
                 ref_origin = ""
-            if not _origin_allowed(ref_origin):
+            if not _origin_allowed(ref_origin, request):
                 return JSONResponse(
                     {"error": "origin not allowed", "id": request_id},
                     status_code=403,
@@ -284,15 +309,31 @@ def check_csrf_cors(request: Request, request_id: str) -> Optional[Response]:
     return None
 
 
-def _origin_allowed(origin: str) -> bool:
-    """Check if *origin* is in the configured allowlist."""
-    if not settings.ALLOWED_ORIGINS:
-        return True  # no allowlist = allow all
+def _origin_allowed(origin: str, request: Optional[Request] = None) -> bool:
+    """Check if *origin* is in the configured allowlist or matches the request's own Host."""
+    if not origin:
+        return False
     origin_clean = origin.rstrip("/").lower()
-    return any(
-        origin_clean == allowed.lower()
-        for allowed in settings.ALLOWED_ORIGINS
-    )
+
+    # 1. Match against configured allowlist
+    if settings.ALLOWED_ORIGINS:
+        for allowed in settings.ALLOWED_ORIGINS:
+            if origin_clean == allowed.lower():
+                return True
+
+    # 2. Same-Origin check: does Origin match the request's own Host?
+    if request:
+        host = request.headers.get("host", "").lower().strip()
+        if host:
+            try:
+                parsed = urlparse(origin_clean)
+                origin_netloc = parsed.netloc.lower()
+                if origin_netloc == host or origin_clean in (f"http://{host}", f"https://{host}"):
+                    return True
+            except Exception:
+                pass
+
+    return not bool(settings.ALLOWED_ORIGINS)
 
 
 # ---------------------------------------------------------------------------

@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 import sys
+from collections import Counter, deque
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -74,6 +75,12 @@ class AuditLogger:
         self._drop_count: int = 0
         self._task: Optional[asyncio.Task] = None
         self._running = False
+        # In-memory sliding buffer and statistics for live dashboard
+        self._recent_events: deque[dict[str, Any]] = deque(maxlen=500)
+        self._category_counter: Counter[str] = Counter()
+        self._ip_counter: Counter[str] = Counter()
+        self._target_counter: Counter[str] = Counter()
+        self._total_blocked: int = 0
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -151,6 +158,14 @@ class AuditLogger:
             ],
         }
 
+        # Record in memory for immediate dashboard display
+        self._total_blocked += 1
+        self._category_counter[rule_category] += 1
+        self._ip_counter[client_ip] += 1
+        target_path = url.split("?")[0] if url else "/"
+        self._target_counter[target_path] += 1
+        self._recent_events.appendleft(event)
+
         try:
             self._queue.put_nowait(event)
         except asyncio.QueueFull:
@@ -166,6 +181,86 @@ class AuditLogger:
             print(json.dumps(event, default=str), file=sys.stdout, flush=True)
         except Exception:
             pass
+
+    def get_recent_events(
+        self,
+        limit: int = 50,
+        category: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        """Return the most recent blocked attack events from the in-memory buffer."""
+        events: list[dict[str, Any]] = []
+        for ev in self._recent_events:
+            if category and ev.get("rule.category") != category:
+                continue
+            events.append(ev)
+            if len(events) >= limit:
+                break
+        return events
+
+    async def get_aggregated_stats(self) -> dict[str, Any]:
+        """Return aggregated attack statistics combining in-memory & ES metrics."""
+        es_stats = await self._query_es_aggregations()
+        if es_stats:
+            return es_stats
+
+        # Fallback to in-memory counters
+        top_ips = [
+            {"ip": ip, "count": count}
+            for ip, count in self._ip_counter.most_common(10)
+        ]
+        top_targets = [
+            {"path": path, "count": count}
+            for path, count in self._target_counter.most_common(10)
+        ]
+        return {
+            "total_blocked": self._total_blocked,
+            "categories": dict(self._category_counter),
+            "top_ips": top_ips,
+            "top_targets": top_targets,
+            "source": "in_memory",
+        }
+
+    async def _query_es_aggregations(self) -> Optional[dict[str, Any]]:
+        """Attempt to query Elasticsearch for cluster-wide attack metrics."""
+        try:
+            body = {
+                "size": 0,
+                "aggs": {
+                    "categories": {
+                        "terms": {"field": "rule.category", "size": 20}
+                    },
+                    "top_ips": {
+                        "terms": {"field": "source.ip", "size": 10}
+                    },
+                    "top_targets": {
+                        "terms": {"field": "url.original", "size": 10}
+                    },
+                },
+            }
+            resp = await self._es.search(index="waf-logs-*", body=body)
+            total = resp.get("hits", {}).get("total", {}).get("value", 0)
+            if total == 0 and self._total_blocked > 0:
+                return None
+
+            aggs = resp.get("aggregations", {})
+            cat_buckets = aggs.get("categories", {}).get("buckets", [])
+            categories = {b["key"]: b["doc_count"] for b in cat_buckets}
+
+            ip_buckets = aggs.get("top_ips", {}).get("buckets", [])
+            top_ips = [{"ip": b["key"], "count": b["doc_count"]} for b in ip_buckets]
+
+            target_buckets = aggs.get("top_targets", {}).get("buckets", [])
+            top_targets = [{"path": b["key"], "count": b["doc_count"]} for b in target_buckets]
+
+            return {
+                "total_blocked": total,
+                "categories": categories,
+                "top_ips": top_ips,
+                "top_targets": top_targets,
+                "source": "elasticsearch",
+            }
+        except Exception:
+            return None
 
     @property
     def queue_size(self) -> int:

@@ -101,3 +101,51 @@ async def test_oversized_payload_rejected(
     assert resp.status_code == 413
     data = resp.json()
     assert data.get("error") == "payload too large"
+
+
+@pytest.mark.asyncio
+async def test_dashboard_ui_endpoint(
+    async_client: httpx.AsyncClient, waf_url: str
+):
+    resp = await async_client.get(f"{waf_url}/__waf/dashboard")
+    assert resp.status_code == 200
+    assert "text/html" in resp.headers.get("content-type", "")
+    assert "NGWAF" in resp.text
+    assert "Security &amp; Threat Dashboard" in resp.text or "Security & Threat Dashboard" in resp.text
+
+
+@pytest.mark.asyncio
+async def test_dashboard_stats_api_endpoint(
+    async_client: httpx.AsyncClient, waf_url: str
+):
+    resp = await async_client.get(f"{waf_url}/__waf/api/stats")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "summary" in data
+    assert "total_blocked" in data["summary"]
+    assert "categories" in data
+    assert "recent_attacks" in data
+    assert isinstance(data["recent_attacks"], list)
+
+
+@pytest.mark.asyncio
+async def test_csrf_origin_validation(
+    async_client: httpx.AsyncClient, waf_url: str
+):
+    # Cross-origin attack from unauthorized origin -> blocked
+    resp_bad = await async_client.post(
+        f"{waf_url}/login.php",
+        data={"username": "admin", "password": "password", "Login": "Login"},
+        headers={"Origin": "http://evil-attacker.com"},
+    )
+    assert resp_bad.status_code == 403
+    assert resp_bad.json().get("error") == "origin not allowed"
+
+    # Same-origin POST from localhost or 127.0.0.1 -> allowed through to DVWA
+    for valid_origin in ["http://localhost:8080", "http://127.0.0.1:8080"]:
+        resp_good = await async_client.post(
+            f"{waf_url}/login.php",
+            data={"username": "admin", "password": "password", "Login": "Login"},
+            headers={"Origin": valid_origin},
+        )
+        assert resp_good.status_code != 403 or resp_good.json().get("error") != "origin not allowed"
